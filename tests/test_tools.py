@@ -6,6 +6,7 @@ from app.config import ProjectConfig
 from app.tools import (
     discover_files,
     discover_repository,
+    analyze_python_files,
     git_log,
     git_status,
     read_file,
@@ -156,6 +157,58 @@ def test_repository_overview_returns_error_for_nonexistent_repository(
     tmp_path,
 ):
     result = repository_overview.invoke(
+        {"repository_path": str(tmp_path / "does-not-exist")}
+    )
+
+    assert result.startswith("Error:")
+    assert "does not exist" in result
+
+
+def test_analyze_python_files_reports_success_for_valid_python(tmp_path):
+    (tmp_path / "valid.py").write_text(
+        "def greet(name):\n    return f'Hello, {name}'\n",
+        encoding="utf-8",
+    )
+
+    result = analyze_python_files.invoke(
+        {"repository_path": str(tmp_path)}
+    )
+
+    assert "syntax scan passed" in result
+    assert "1 accessible Python file(s) checked" in result
+
+
+def test_analyze_python_files_reports_syntax_error_line(tmp_path):
+    (tmp_path / "broken.py").write_text(
+        "def broken():\n    return (\n",
+        encoding="utf-8",
+    )
+
+    result = analyze_python_files.invoke(
+        {"repository_path": str(tmp_path)}
+    )
+
+    assert "Python syntax errors found" in result
+    assert "broken.py:2:" in result
+    assert "'(' was never closed" in result
+
+
+def test_analyze_python_files_reports_no_python_files(tmp_path):
+    (tmp_path / "README.md").write_text("No source yet.", encoding="utf-8")
+
+    result = analyze_python_files.invoke(
+        {"repository_path": str(tmp_path)}
+    )
+
+    assert result == (
+        "No accessible Python files found; syntax scan not performed."
+    )
+
+
+def test_analyze_python_files_returns_error_for_nonexistent_repository(
+    tmp_path,
+):
+    result = analyze_python_files.invoke(
         {"repository_path": str(tmp_path / "does-not-exist")}
     )
 

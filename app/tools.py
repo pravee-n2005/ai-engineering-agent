@@ -1,3 +1,4 @@
+import ast
 from pathlib import Path
 import subprocess
 
@@ -147,6 +148,52 @@ def repository_overview(repository_path: str) -> str:
             format_list("Likely entry points", entry_points, 20),
             f"README: {readmes[0] if readmes else 'none'}",
         ]
+    )
+
+
+@tool
+def analyze_python_files(repository_path: str) -> str:
+    """Check accessible Python files for syntax errors without executing them."""
+
+    try:
+        config = ProjectConfig(repository_path)
+    except ValueError as error:
+        return f"Error: {error}"
+
+    python_files = [
+        filename
+        for filename in discover_files(config)
+        if Path(filename).suffix.lower() == ".py"
+    ]
+
+    if not python_files:
+        return "No accessible Python files found; syntax scan not performed."
+
+    syntax_errors: list[str] = []
+    for filename in python_files:
+        try:
+            source = (config.repository_path / filename).read_text(
+                encoding="utf-8"
+            )
+            ast.parse(source, filename=filename)
+        except SyntaxError as error:
+            location = (
+                f"{filename}:{error.lineno}"
+                if error.lineno is not None
+                else filename
+            )
+            syntax_errors.append(f"{location}: {error.msg}")
+
+    if not syntax_errors:
+        return (
+            f"Python syntax scan passed: {len(python_files)} accessible "
+            "Python file(s) checked; no syntax errors found."
+        )
+
+    return (
+        f"Python syntax errors found in {len(syntax_errors)} of "
+        f"{len(python_files)} accessible Python file(s):\n"
+        + "\n".join(f"- {error}" for error in syntax_errors)
     )
 
 
