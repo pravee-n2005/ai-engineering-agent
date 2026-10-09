@@ -1,8 +1,15 @@
 from pathlib import Path
 
+import pytest
+
 from app.config import ProjectConfig
 from app.tools import (
     discover_files,
+    discover_repository,
+    git_log,
+    git_status,
+    read_file,
+    run_tests,
     search_code,
 )
 
@@ -80,3 +87,32 @@ def goodbye():
 
     assert "example.py" in result
     assert "hello" in result
+
+
+@pytest.mark.parametrize(
+    "tool,arguments",
+    [
+        (discover_repository, {}),
+        (read_file, {"filename": "example.py"}),
+        (search_code, {"query": "example"}),
+        (git_status, {}),
+        (git_log, {}),
+        (run_tests, {}),
+    ],
+)
+def test_tools_return_error_for_nonexistent_repository(
+    tmp_path,
+    tool,
+    arguments,
+):
+    repository_path = tmp_path / "does-not-exist"
+
+    result = tool.invoke(
+        {
+            "repository_path": str(repository_path),
+            **arguments,
+        }
+    )
+
+    assert result.startswith("Error:")
+    assert "does not exist" in result

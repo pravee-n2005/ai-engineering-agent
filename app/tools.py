@@ -59,7 +59,11 @@ def discover_repository(repository_path: str) -> str:
     Discover relevant files inside a software repository.
     """
 
-    config = ProjectConfig(repository_path)
+    try:
+        config = ProjectConfig(repository_path)
+    except ValueError as error:
+        return f"Error: {error}"
+
     files = discover_files(config)
 
     if not files:
@@ -74,7 +78,11 @@ def read_file(repository_path: str, filename: str) -> str:
     Read a text file from the configured repository.
     """
 
-    config = ProjectConfig(repository_path)
+    try:
+        config = ProjectConfig(repository_path)
+    except ValueError as error:
+        return f"Error: {error}"
+
     repository = config.repository_path
 
     requested_path = Path(filename)
@@ -117,7 +125,11 @@ def search_code(repository_path: str, query: str) -> str:
     Search text across accessible source files in the repository.
     """
 
-    config = ProjectConfig(repository_path)
+    try:
+        config = ProjectConfig(repository_path)
+    except ValueError as error:
+        return f"Error: {error}"
+
     repository = config.repository_path
 
     matches: list[str] = []
@@ -165,7 +177,11 @@ def git_status(repository_path: str) -> str:
     This tool is read-only.
     """
 
-    config = ProjectConfig(repository_path)
+    try:
+        config = ProjectConfig(repository_path)
+    except ValueError as error:
+        return f"Error: {error}"
+
     repository = config.repository_path
 
     try:
@@ -211,7 +227,11 @@ def git_log(repository_path: str, limit: int = 5) -> str:
     This tool is read-only.
     """
 
-    config = ProjectConfig(repository_path)
+    try:
+        config = ProjectConfig(repository_path)
+    except ValueError as error:
+        return f"Error: {error}"
+
     repository = config.repository_path
 
     if limit < 1:
@@ -259,7 +279,7 @@ def run_tests(repository_path: str) -> str:
 
     try:
         config = ProjectConfig(repository_path)
-    except Exception as error:
+    except ValueError as error:
         return f"Error: {error}"
 
     repository = config.repository_path

@@ -59,6 +59,12 @@ def agent_node(state: AgentState):
             "You are an AI software engineering assistant. "
             "You analyze software repositories using the tools provided. "
             "Use tools when you need repository information. "
+            "Treat tool results beginning with 'Error:' as failures, not "
+            "successful findings. Do not repeat a failed tool call with "
+            "identical arguments. If a tool fails, try a different relevant "
+            "approach only when there is a reasonable way to investigate "
+            "further; otherwise explain the limitation. Never claim a test "
+            "passed unless the test output supports that conclusion. "
             "Do not invent information that you have not verified."
         ),
     }
