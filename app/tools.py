@@ -47,7 +47,7 @@ LIKELY_ENTRY_POINTS = (
 )
 
 
-class SyntaxFinding(TypedDict):
+class AnalysisFinding(TypedDict):
     category: str
     severity: str
     file: str
@@ -55,6 +55,143 @@ class SyntaxFinding(TypedDict):
     evidence: str
     recommendation: str
     verification_status: str
+
+
+def _make_analysis_finding(
+    category: str,
+    severity: str,
+    filename: str,
+    line: int,
+    evidence: str,
+    recommendation: str,
+) -> AnalysisFinding:
+    return {
+        "category": category,
+        "severity": severity,
+        "file": filename,
+        "line": line,
+        "evidence": evidence,
+        "recommendation": recommendation,
+        "verification_status": "not_fixed",
+    }
+
+
+def collect_code_quality_findings(
+    tree: ast.AST,
+    source: str,
+    filename: str,
+) -> list[AnalysisFinding]:
+    loaded_names: set[str] = set()
+    ambiguous_names: set[str] = set()
+    imports: list[tuple[ast.Import | ast.ImportFrom, str]] = []
+    dynamic_calls: list[ast.Call] = []
+    has_dynamic_namespace_access = False
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name):
+            if isinstance(node.ctx, ast.Load):
+                loaded_names.add(node.id)
+            else:
+                ambiguous_names.add(node.id)
+        elif isinstance(node, ast.arg):
+            ambiguous_names.add(node.arg)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            ambiguous_names.add(node.name)
+        elif isinstance(node, (ast.Global, ast.Nonlocal)):
+            ambiguous_names.update(node.names)
+        elif isinstance(node, ast.ExceptHandler) and node.name:
+            ambiguous_names.add(node.name)
+
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                bound_name = alias.asname or alias.name.split(".", 1)[0]
+                imports.append((node, bound_name))
+        elif isinstance(node, ast.ImportFrom) and node.module != "__future__":
+            for alias in node.names:
+                if alias.name == "*":
+                    continue
+                bound_name = alias.asname or alias.name
+                imports.append((node, bound_name))
+
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            if node.func.id in {"eval", "exec"}:
+                dynamic_calls.append(node)
+                has_dynamic_namespace_access = True
+            elif node.func.id in {"globals", "locals", "vars"}:
+                has_dynamic_namespace_access = True
+
+    # File-wide name matching intentionally favors missed warnings over false
+    # positives when nested scopes or dynamic namespace access are ambiguous.
+    findings = []
+    if not has_dynamic_namespace_access:
+        findings = _find_unused_imports(
+            imports,
+            loaded_names,
+            ambiguous_names,
+            source,
+            filename,
+        )
+    findings.extend(_find_dynamic_execution(dynamic_calls, source, filename))
+    return findings
+
+
+def _find_unused_imports(
+    imports: list[tuple[ast.Import | ast.ImportFrom, str]],
+    loaded_names: set[str],
+    ambiguous_names: set[str],
+    source: str,
+    filename: str,
+) -> list[AnalysisFinding]:
+    findings = []
+    for import_node, bound_name in imports:
+        if bound_name in loaded_names or bound_name in ambiguous_names:
+            continue
+
+        statement = ast.get_source_segment(source, import_node)
+        evidence = (
+            f"Imported binding '{bound_name}' is not referenced: "
+            f"{statement or 'import statement unavailable'}"
+        )
+        findings.append(
+            _make_analysis_finding(
+                "unused_import",
+                "warning",
+                filename,
+                import_node.lineno,
+                evidence,
+                "Remove the import if it is not needed, or reference the "
+                "imported name where intended.",
+            )
+        )
+
+    return findings
+
+
+def _find_dynamic_execution(
+    dynamic_calls: list[ast.Call],
+    source: str,
+    filename: str,
+) -> list[AnalysisFinding]:
+    findings = []
+    for node in dynamic_calls:
+        call_source = (
+            ast.get_source_segment(source, node) or f"{node.func.id}()"
+        )
+        if len(call_source) > 200:
+            call_source = call_source[:197] + "..."
+        findings.append(
+            _make_analysis_finding(
+                "dynamic_execution",
+                "warning",
+                filename,
+                node.lineno,
+                call_source,
+                "Avoid dynamic execution when possible; prefer explicit "
+                "parsing or constrained dispatch, and review required "
+                "inputs carefully.",
+            )
+        )
+    return findings
 
 
 def discover_files(config: ProjectConfig) -> list[str]:
@@ -182,7 +319,7 @@ def analyze_python_files(repository_path: str) -> str:
         return "No accessible Python files found; syntax scan not performed."
 
     syntax_errors: list[str] = []
-    syntax_findings: list[SyntaxFinding] = []
+    findings: list[AnalysisFinding] = []
     unreadable_files: list[str] = []
     for filename in python_files:
         try:
@@ -194,7 +331,7 @@ def analyze_python_files(repository_path: str) -> str:
             continue
 
         try:
-            ast.parse(source, filename=filename)
+            tree = ast.parse(source, filename=filename)
         except SyntaxError as error:
             location = (
                 f"{filename}:{error.lineno}"
@@ -202,7 +339,7 @@ def analyze_python_files(repository_path: str) -> str:
                 else filename
             )
             syntax_errors.append(f"{location}: {error.msg}")
-            syntax_findings.append(
+            findings.append(
                 {
                     "category": "syntax_error",
                     "severity": "error",
@@ -216,14 +353,17 @@ def analyze_python_files(repository_path: str) -> str:
                     "verification_status": "not_fixed",
                 }
             )
-
-    if not syntax_errors:
-        if not unreadable_files:
-            return (
-                f"Python syntax scan passed: {len(python_files)} accessible "
-                "Python file(s) checked; no syntax errors found."
+        else:
+            findings.extend(
+                collect_code_quality_findings(tree, source, filename)
             )
 
+    if not syntax_errors and not unreadable_files:
+        result = (
+            f"Python syntax scan passed: {len(python_files)} accessible "
+            "Python file(s) checked; no syntax errors found."
+        )
+    elif not syntax_errors:
         result = (
             f"Python syntax scan incomplete: unable to read "
             f"{len(unreadable_files)} of {len(python_files)} accessible "
@@ -242,9 +382,9 @@ def analyze_python_files(repository_path: str) -> str:
             + "\n".join(f"- {filename}" for filename in unreadable_files)
         )
 
-    if syntax_findings:
+    if findings:
         result += "\nStructured findings (JSON):\n" + json.dumps(
-            syntax_findings,
+            findings,
             indent=2,
         )
 

@@ -211,6 +211,173 @@ def test_analyze_python_files_reports_syntax_error_line(tmp_path):
     ]
 
 
+def test_analyze_python_files_reports_unused_aliased_imports(tmp_path):
+    (tmp_path / "imports.py").write_text(
+        "import unused_module as unused_alias\n"
+        "from package.module import item as unused_item\n",
+        encoding="utf-8",
+    )
+
+    result = analyze_python_files.invoke(
+        {"repository_path": str(tmp_path)}
+    )
+    findings = json.loads(result.split("Structured findings (JSON):\n", 1)[1])
+
+    assert [finding["category"] for finding in findings] == [
+        "unused_import",
+        "unused_import",
+    ]
+    assert [finding["line"] for finding in findings] == [1, 2]
+    assert "unused_alias" in findings[0]["evidence"]
+    assert "unused_item" in findings[1]["evidence"]
+
+
+def test_analyze_python_files_does_not_report_used_or_future_imports(tmp_path):
+    (tmp_path / "imports.py").write_text(
+        "from __future__ import annotations\n"
+        "import json as json_alias\n"
+        "from pathlib import Path as PathAlias\n"
+        "payload = json_alias.dumps(PathAlias('.').name)\n",
+        encoding="utf-8",
+    )
+
+    result = analyze_python_files.invoke(
+        {"repository_path": str(tmp_path)}
+    )
+
+    assert "syntax scan passed" in result
+    assert "Structured findings (JSON)" not in result
+
+
+def test_analyze_python_files_reports_eval_and_exec_as_warnings(tmp_path):
+    (tmp_path / "dynamic.py").write_text(
+        "eval(user_input)\nexec(source)\n",
+        encoding="utf-8",
+    )
+
+    result = analyze_python_files.invoke(
+        {"repository_path": str(tmp_path)}
+    )
+    findings = json.loads(result.split("Structured findings (JSON):\n", 1)[1])
+
+    assert [finding["category"] for finding in findings] == [
+        "dynamic_execution",
+        "dynamic_execution",
+    ]
+    assert [finding["severity"] for finding in findings] == [
+        "warning",
+        "warning",
+    ]
+    assert [finding["line"] for finding in findings] == [1, 2]
+    assert findings[0]["evidence"] == "eval(user_input)"
+    assert findings[1]["evidence"] == "exec(source)"
+
+
+def test_analyze_python_files_skips_unused_imports_with_dynamic_access(
+    tmp_path,
+):
+    (tmp_path / "dynamic_imports.py").write_text(
+        "import accessed_module\n"
+        "import unused_module\n"
+        "eval(user_input)\n"
+        "globals()\n",
+        encoding="utf-8",
+    )
+
+    result = analyze_python_files.invoke(
+        {"repository_path": str(tmp_path)}
+    )
+    findings = json.loads(result.split("Structured findings (JSON):\n", 1)[1])
+
+    assert not [
+        finding for finding in findings
+        if finding["category"] == "unused_import"
+    ]
+    assert sum(
+        finding["category"] == "dynamic_execution" for finding in findings
+    ) == 1
+
+
+def test_analyze_python_files_skips_imports_when_dynamic_code_is_unknown(
+    tmp_path,
+):
+    (tmp_path / "dynamic_imports.py").write_text(
+        "import possibly_used\nexec(source)\n",
+        encoding="utf-8",
+    )
+
+    result = analyze_python_files.invoke(
+        {"repository_path": str(tmp_path)}
+    )
+    findings = json.loads(result.split("Structured findings (JSON):\n", 1)[1])
+
+    assert [finding["category"] for finding in findings] == [
+        "dynamic_execution"
+    ]
+
+
+def test_analyze_python_files_skips_import_checks_with_locals_access(
+    tmp_path,
+):
+    (tmp_path / "scoped_locals.py").write_text(
+        "import module_import\n"
+        "def inspect_local_scope():\n"
+        "    import local_import\n"
+        "    locals()\n",
+        encoding="utf-8",
+    )
+
+    result = analyze_python_files.invoke(
+        {"repository_path": str(tmp_path)}
+    )
+
+    assert "syntax scan passed" in result
+    assert "Structured findings (JSON)" not in result
+
+
+def test_analyze_python_files_handles_shadowed_names_conservatively(
+    tmp_path,
+):
+    (tmp_path / "scopes.py").write_text(
+        "import shadowed_name\n"
+        "import genuinely_unused\n"
+        "import nested_used\n"
+        "def uses_parameter(shadowed_name):\n"
+        "    return shadowed_name\n"
+        "def uses_nested_import():\n"
+        "    return nested_used.value\n",
+        encoding="utf-8",
+    )
+
+    result = analyze_python_files.invoke(
+        {"repository_path": str(tmp_path)}
+    )
+    findings = json.loads(result.split("Structured findings (JSON):\n", 1)[1])
+    unused_findings = [
+        finding for finding in findings
+        if finding["category"] == "unused_import"
+    ]
+
+    assert len(unused_findings) == 1
+    assert "genuinely_unused" in unused_findings[0]["evidence"]
+
+
+def test_analyze_python_files_skips_quality_checks_for_invalid_syntax(
+    tmp_path,
+):
+    (tmp_path / "broken.py").write_text(
+        "import unused_module\neval(source\n",
+        encoding="utf-8",
+    )
+
+    result = analyze_python_files.invoke(
+        {"repository_path": str(tmp_path)}
+    )
+    findings = json.loads(result.split("Structured findings (JSON):\n", 1)[1])
+
+    assert [finding["category"] for finding in findings] == ["syntax_error"]
+
+
 def test_analyze_python_files_reports_finding_without_line_number(
     tmp_path,
     monkeypatch,
@@ -236,7 +403,7 @@ def test_analyze_python_files_continues_after_invalidly_encoded_file(
     tmp_path,
 ):
     (tmp_path / "invalid_encoding.py").write_bytes(b"\xff\xfe")
-    (tmp_path / "valid.py").write_text("value = 1\n", encoding="utf-8")
+    (tmp_path / "valid.py").write_text("eval('1')\n", encoding="utf-8")
 
     result = analyze_python_files.invoke(
         {"repository_path": str(tmp_path)}
@@ -245,6 +412,11 @@ def test_analyze_python_files_continues_after_invalidly_encoded_file(
     assert "Python syntax scan incomplete" in result
     assert "invalid_encoding.py" in result
     assert "1 of 2 accessible Python file(s)" in result
+    findings = json.loads(result.split("Structured findings (JSON):\n", 1)[1])
+    assert [finding["category"] for finding in findings] == [
+        "dynamic_execution"
+    ]
+    assert findings[0]["file"] == "valid.py"
 
 
 def test_analyze_python_files_reports_no_python_files(tmp_path):
