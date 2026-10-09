@@ -1,4 +1,5 @@
 from pathlib import Path
+import subprocess
 
 import pytest
 
@@ -7,6 +8,7 @@ from app.tools import (
     discover_files,
     discover_repository,
     analyze_python_files,
+    analyze_repository,
     git_log,
     git_status,
     read_file,
@@ -214,3 +216,81 @@ def test_analyze_python_files_returns_error_for_nonexistent_repository(
 
     assert result.startswith("Error:")
     assert "does not exist" in result
+
+
+def test_analyze_repository_reports_clean_python_and_git_status(
+    tmp_path,
+    monkeypatch,
+):
+    (tmp_path / "main.py").write_text(
+        "print('hello')\n",
+        encoding="utf-8",
+    )
+
+    def mock_git_run(command, **kwargs):
+        stdout = "main\n" if command[1] == "branch" else ""
+        return subprocess.CompletedProcess(command, 0, stdout, "")
+
+    monkeypatch.setattr("app.tools.subprocess.run", mock_git_run)
+
+    result = analyze_repository.invoke(
+        {"repository_path": str(tmp_path)}
+    )
+
+    assert "Repository Overview" in result
+    assert "Python Syntax Analysis" in result
+    assert "Check passed: Python syntax scan passed" in result
+    assert "Git Status" in result
+    assert "Current branch: main" in result
+    assert "Summary" in result
+    assert "does not establish that the repository is bug-free" in result
+
+
+def test_analyze_repository_preserves_syntax_findings_on_non_git_directory(
+    tmp_path,
+    monkeypatch,
+):
+    (tmp_path / "broken.py").write_text(
+        "def broken():\n    return (\n",
+        encoding="utf-8",
+    )
+
+    def mock_git_run(command, **kwargs):
+        raise subprocess.CalledProcessError(
+            128,
+            command,
+            stderr="fatal: not a git repository",
+        )
+
+    monkeypatch.setattr("app.tools.subprocess.run", mock_git_run)
+
+    result = analyze_repository.invoke(
+        {"repository_path": str(tmp_path)}
+    )
+
+    assert "Python syntax errors detected" in result
+    assert "broken.py:2:" in result
+    assert "Git Status" in result
+    assert "Check could not be completed" in result
+    assert "not a git repository" in result
+    assert "Repository Overview" in result
+
+
+def test_analyze_repository_handles_git_unavailable_without_losing_findings(
+    tmp_path,
+    monkeypatch,
+):
+    (tmp_path / "valid.py").write_text("value = 1\n", encoding="utf-8")
+
+    def mock_git_run(command, **kwargs):
+        raise FileNotFoundError("git")
+
+    monkeypatch.setattr("app.tools.subprocess.run", mock_git_run)
+
+    result = analyze_repository.invoke(
+        {"repository_path": str(tmp_path)}
+    )
+
+    assert "Python syntax scan passed" in result
+    assert "Git is not installed or not available" in result
+    assert "Repository Overview" in result

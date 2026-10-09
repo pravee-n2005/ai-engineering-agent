@@ -198,6 +198,58 @@ def analyze_python_files(repository_path: str) -> str:
 
 
 @tool
+def analyze_repository(repository_path: str) -> str:
+    """Report repository overview, Python syntax, and Git status findings."""
+
+    try:
+        config = ProjectConfig(repository_path)
+    except ValueError as error:
+        return f"Error: {error}"
+
+    validated_path = str(config.repository_path)
+    overview = repository_overview.invoke(
+        {"repository_path": validated_path}
+    )
+    syntax_analysis = analyze_python_files.invoke(
+        {"repository_path": validated_path}
+    )
+    git_result = git_status.invoke({"repository_path": validated_path})
+
+    if syntax_analysis.startswith("Python syntax scan passed:"):
+        syntax_section = f"Check passed: {syntax_analysis}"
+        syntax_summary = "Python syntax scan passed"
+    elif syntax_analysis.startswith("Python syntax errors found"):
+        syntax_section = f"Problems detected:\n{syntax_analysis}"
+        syntax_summary = "Python syntax errors detected"
+    else:
+        syntax_section = f"Check could not be completed: {syntax_analysis}"
+        syntax_summary = f"Python syntax analysis: {syntax_analysis}"
+
+    if git_result.startswith("Current branch:"):
+        git_section = f"Check completed:\n{git_result}"
+        git_summary = "Git status retrieved"
+    else:
+        git_section = f"Check could not be completed: {git_result}"
+        git_summary = f"Git status: {git_result}"
+
+    summary = [
+        f"- {syntax_summary}",
+        f"- {git_summary}",
+        "- A passing Python syntax scan does not establish that the "
+        "repository is bug-free.",
+    ]
+
+    return "\n\n".join(
+        [
+            f"Repository Overview\n{overview}",
+            f"Python Syntax Analysis\n{syntax_section}",
+            f"Git Status\n{git_section}",
+            "Summary\n" + "\n".join(summary),
+        ]
+    )
+
+
+@tool
 def read_file(repository_path: str, filename: str) -> str:
     """
     Read a text file from the configured repository.
