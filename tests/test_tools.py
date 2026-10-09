@@ -1,0 +1,82 @@
+from pathlib import Path
+
+from app.config import ProjectConfig
+from app.tools import (
+    discover_files,
+    search_code,
+)
+
+
+def test_project_config_accepts_existing_directory(tmp_path):
+    config = ProjectConfig(str(tmp_path))
+
+    assert config.repository_path == tmp_path.resolve()
+
+
+def test_project_config_rejects_missing_directory(tmp_path):
+    missing_path = tmp_path / "does-not-exist"
+
+    try:
+        ProjectConfig(str(missing_path))
+        assert False, "Expected ValueError"
+    except ValueError as error:
+        assert "does not exist" in str(error)
+
+
+def test_discover_files_ignores_sensitive_and_generated_files(tmp_path):
+    (tmp_path / "main.py").write_text(
+        "print('hello')",
+        encoding="utf-8",
+    )
+
+    (tmp_path / ".env").write_text(
+        "SECRET=value",
+        encoding="utf-8",
+    )
+
+    (tmp_path / ".git").mkdir()
+    (tmp_path / ".git" / "config").write_text(
+        "git config",
+        encoding="utf-8",
+    )
+
+    (tmp_path / ".venv").mkdir()
+    (tmp_path / ".venv" / "test.py").write_text(
+        "test",
+        encoding="utf-8",
+    )
+
+    files = discover_files(ProjectConfig(str(tmp_path)))
+
+    assert "main.py" in files
+    assert ".env" not in files
+    assert ".git/config" not in files
+    assert ".venv/test.py" not in files
+
+
+def test_search_code_finds_matching_lines(tmp_path):
+    source = tmp_path / "example.py"
+
+    source.write_text(
+        """
+def hello():
+    return "hello world"
+
+
+def goodbye():
+    return "goodbye"
+""",
+        encoding="utf-8",
+    )
+
+    from app.tools import search_code
+
+    result = search_code.invoke(
+        {
+            "repository_path": str(tmp_path),
+            "query": "hello",
+        }
+    )
+
+    assert "example.py" in result
+    assert "hello" in result

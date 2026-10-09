@@ -1,0 +1,309 @@
+from pathlib import Path
+import subprocess
+
+from langchain_core.tools import tool
+
+from app.config import ProjectConfig
+
+
+IGNORED_DIRECTORIES = {
+    ".git",
+    ".venv",
+    "__pycache__",
+    "node_modules",
+}
+
+BLOCKED_FILES = {
+    ".env",
+    ".env.local",
+    ".env.production",
+}
+
+BLOCKED_EXTENSIONS = {
+    ".pem",
+    ".key",
+}
+
+
+def discover_files(config: ProjectConfig) -> list[str]:
+    """
+    Discover relevant files inside the configured repository.
+    """
+
+    repository = config.repository_path
+    discovered_files: list[str] = []
+
+    for path in repository.rglob("*"):
+        if not path.is_file():
+            continue
+
+        relative_path = path.relative_to(repository)
+
+        if any(part in IGNORED_DIRECTORIES for part in relative_path.parts):
+            continue
+
+        if path.name in BLOCKED_FILES:
+            continue
+
+        if path.suffix.lower() in BLOCKED_EXTENSIONS:
+            continue
+
+        discovered_files.append(str(relative_path))
+
+    return sorted(discovered_files)
+
+
+@tool
+def discover_repository(repository_path: str) -> str:
+    """
+    Discover relevant files inside a software repository.
+    """
+
+    config = ProjectConfig(repository_path)
+    files = discover_files(config)
+
+    if not files:
+        return "No accessible files were found in the repository."
+
+    return "\n".join(files)
+
+
+@tool
+def read_file(repository_path: str, filename: str) -> str:
+    """
+    Read a text file from the configured repository.
+    """
+
+    config = ProjectConfig(repository_path)
+    repository = config.repository_path
+
+    requested_path = Path(filename)
+
+    if requested_path.is_absolute():
+        return "Error: absolute file paths are not allowed."
+
+    if requested_path.name in BLOCKED_FILES:
+        return "Error: access to sensitive files is blocked."
+
+    if requested_path.suffix.lower() in BLOCKED_EXTENSIONS:
+        return "Error: access to sensitive file types is blocked."
+
+    file_path = (repository / requested_path).resolve()
+
+    try:
+        file_path.relative_to(repository)
+    except ValueError:
+        return "Error: requested file is outside the repository."
+
+    if not file_path.exists():
+        return f"Error: file does not exist: {filename}"
+
+    if not file_path.is_file():
+        return f"Error: path is not a file: {filename}"
+
+    try:
+        content = file_path.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        return "Error: file is not a UTF-8 text file."
+    except OSError as error:
+        return f"Error reading file: {error}"
+
+    return content
+
+
+@tool
+def search_code(repository_path: str, query: str) -> str:
+    """
+    Search text across accessible source files in the repository.
+    """
+
+    config = ProjectConfig(repository_path)
+    repository = config.repository_path
+
+    matches: list[str] = []
+
+    for path in repository.rglob("*"):
+        if not path.is_file():
+            continue
+
+        relative_path = path.relative_to(repository)
+
+        if any(part in IGNORED_DIRECTORIES for part in relative_path.parts):
+            continue
+
+        if path.name in BLOCKED_FILES:
+            continue
+
+        if path.suffix.lower() in BLOCKED_EXTENSIONS:
+            continue
+
+        try:
+            content = path.read_text(encoding="utf-8")
+        except (UnicodeDecodeError, OSError):
+            continue
+
+        for line_number, line in enumerate(
+            content.splitlines(),
+            start=1,
+        ):
+            if query.lower() in line.lower():
+                matches.append(
+                    f"{relative_path}:{line_number}: {line.strip()}"
+                )
+
+    if not matches:
+        return f"No matches found for: {query}"
+
+    return "\n".join(matches)
+
+
+@tool
+def git_status(repository_path: str) -> str:
+    """
+    Inspect the current Git working tree.
+
+    This tool is read-only.
+    """
+
+    config = ProjectConfig(repository_path)
+    repository = config.repository_path
+
+    try:
+        branch = subprocess.run(
+            ["git", "branch", "--show-current"],
+            cwd=repository,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+
+        status = subprocess.run(
+            ["git", "status", "--short"],
+            cwd=repository,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+
+    except FileNotFoundError:
+        return "Error: Git is not installed or not available."
+
+    except subprocess.CalledProcessError as error:
+        return f"Error running Git: {error.stderr.strip()}"
+
+    current_branch = branch.stdout.strip() or "(detached HEAD)"
+    working_tree = status.stdout.strip()
+
+    if not working_tree:
+        working_tree = "Working tree is clean."
+
+    return (
+        f"Current branch: {current_branch}\n\n"
+        f"Working tree:\n{working_tree}"
+    )
+
+
+@tool
+def git_log(repository_path: str, limit: int = 5) -> str:
+    """
+    Show recent Git commits from the repository.
+
+    This tool is read-only.
+    """
+
+    config = ProjectConfig(repository_path)
+    repository = config.repository_path
+
+    if limit < 1:
+        return "Error: limit must be at least 1."
+
+    limit = min(limit, 20)
+
+    try:
+        result = subprocess.run(
+            [
+                "git",
+                "log",
+                f"-{limit}",
+                "--pretty=format:%h | %ad | %an | %s",
+                "--date=short",
+            ],
+            cwd=repository,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+
+    except FileNotFoundError:
+        return "Error: Git is not installed or not available."
+
+    except subprocess.CalledProcessError as error:
+        return f"Error running Git: {error.stderr.strip()}"
+
+    output = result.stdout.strip()
+
+    if not output:
+        return "No Git commits found."
+
+    return output
+
+
+@tool
+def run_tests(repository_path: str) -> str:
+    """
+    Run the repository's tests using a safe, predefined command.
+
+    The command is selected by the application based on files present
+    in the repository. Arbitrary shell commands are not allowed.
+    """
+
+    try:
+        config = ProjectConfig(repository_path)
+    except Exception as error:
+        return f"Error: {error}"
+
+    repository = config.repository_path
+
+    if (repository / "pytest.ini").exists() or (
+        repository / "pyproject.toml"
+    ).exists():
+        command = ["pytest"]
+
+    elif (repository / "package.json").exists():
+        command = ["npm", "test"]
+
+    else:
+        return (
+            "Unable to determine a supported test command. "
+            "Supported projects currently require pytest configuration "
+            "or package.json."
+        )
+
+    try:
+        result = subprocess.run(
+            command,
+            cwd=repository,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+
+    except FileNotFoundError:
+        return (
+            f"Test command could not be executed: "
+            f"{command[0]} is not installed or not available."
+        )
+
+    except subprocess.TimeoutExpired:
+        return "Test execution timed out after 120 seconds."
+
+    output = result.stdout.strip()
+    errors = result.stderr.strip()
+
+    return (
+        f"Command: {' '.join(command)}\n"
+        f"Exit code: {result.returncode}\n\n"
+        f"STDOUT:\n{output}\n\n"
+        f"STDERR:\n{errors}"
+    )
