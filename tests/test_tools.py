@@ -9,6 +9,7 @@ from app.tools import (
     git_log,
     git_status,
     read_file,
+    repository_overview,
     run_tests,
     search_code,
 )
@@ -112,6 +113,50 @@ def test_tools_return_error_for_nonexistent_repository(
             "repository_path": str(repository_path),
             **arguments,
         }
+    )
+
+    assert result.startswith("Error:")
+    assert "does not exist" in result
+
+
+def test_repository_overview_reports_project_landmarks_and_nested_files(
+    tmp_path,
+):
+    (tmp_path / "README.md").write_text("Project details", encoding="utf-8")
+    (tmp_path / "pyproject.toml").write_text("[project]", encoding="utf-8")
+    (tmp_path / "main.py").write_text("print('hello')", encoding="utf-8")
+    nested = tmp_path / "src" / "package"
+    nested.mkdir(parents=True)
+    (nested / "module.py").write_text("value = 1", encoding="utf-8")
+
+    result = repository_overview.invoke(
+        {"repository_path": str(tmp_path)}
+    )
+
+    assert "Accessible files: 4" in result
+    assert "Top-level entries: README.md, main.py, pyproject.toml, src/" in result
+    assert "Project manifests: pyproject.toml" in result
+    assert "Likely entry points: main.py" in result
+    assert "README: README.md" in result
+
+
+def test_repository_overview_handles_empty_repository(tmp_path):
+    result = repository_overview.invoke(
+        {"repository_path": str(tmp_path)}
+    )
+
+    assert "Accessible files: 0" in result
+    assert "Top-level entries: none" in result
+    assert "Project manifests: none" in result
+    assert "Likely entry points: none" in result
+    assert "README: none" in result
+
+
+def test_repository_overview_returns_error_for_nonexistent_repository(
+    tmp_path,
+):
+    result = repository_overview.invoke(
+        {"repository_path": str(tmp_path / "does-not-exist")}
     )
 
     assert result.startswith("Error:")

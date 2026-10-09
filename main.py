@@ -13,6 +13,7 @@ from typing_extensions import TypedDict
 
 from app.tools import (
     discover_repository,
+    repository_overview,
     read_file,
     search_code,
     git_status,
@@ -36,6 +37,7 @@ llm = ChatOpenAI(
 
 tools = [
     discover_repository,
+    repository_overview,
     read_file,
     search_code,
     git_status,

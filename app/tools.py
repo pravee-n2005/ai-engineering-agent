@@ -24,6 +24,25 @@ BLOCKED_EXTENSIONS = {
     ".key",
 }
 
+PROJECT_MANIFESTS = {
+    "pyproject.toml",
+    "pytest.ini",
+    "requirements.txt",
+    "package.json",
+    "cargo.toml",
+    "go.mod",
+    "pom.xml",
+}
+
+LIKELY_ENTRY_POINTS = (
+    "main.py",
+    "app.py",
+    "server.py",
+    "index.js",
+    "src/main.py",
+    "src/index.js",
+)
+
 
 def discover_files(config: ProjectConfig) -> list[str]:
     """
@@ -70,6 +89,65 @@ def discover_repository(repository_path: str) -> str:
         return "No accessible files were found in the repository."
 
     return "\n".join(files)
+
+
+@tool
+def repository_overview(repository_path: str) -> str:
+    """Summarize accessible files and project landmarks in a repository."""
+
+    try:
+        config = ProjectConfig(repository_path)
+    except ValueError as error:
+        return f"Error: {error}"
+
+    files = discover_files(config)
+    top_level_entries: dict[str, str] = {}
+
+    for filename in files:
+        parts = Path(filename).parts
+        if len(parts) == 1:
+            top_level_entries[parts[0]] = "file"
+        else:
+            top_level_entries[parts[0]] = "directory"
+
+    top_level = [
+        f"{name}/" if kind == "directory" else name
+        for name, kind in sorted(top_level_entries.items())
+    ]
+    manifests = sorted(
+        filename
+        for filename in files
+        if Path(filename).name.lower() in PROJECT_MANIFESTS
+    )
+    entry_points = [
+        filename for filename in LIKELY_ENTRY_POINTS if filename in files
+    ]
+    readmes = [
+        filename
+        for filename in files
+        if Path(filename).name.lower() == "readme"
+        or Path(filename).name.lower().startswith("readme.")
+    ]
+
+    def format_list(label: str, values: list[str], limit: int) -> str:
+        if not values:
+            return f"{label}: none"
+
+        shown_values = values[:limit]
+        result = f"{label}: " + ", ".join(shown_values)
+        if len(values) > limit:
+            result += f" (truncated; showing {limit} of {len(values)})"
+        return result
+
+    return "\n".join(
+        [
+            f"Accessible files: {len(files)}",
+            format_list("Top-level entries", top_level, 40),
+            format_list("Project manifests", manifests, 20),
+            format_list("Likely entry points", entry_points, 20),
+            f"README: {readmes[0] if readmes else 'none'}",
+        ]
+    )
 
 
 @tool
