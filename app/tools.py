@@ -1,6 +1,8 @@
 import ast
+import json
 from pathlib import Path
 import subprocess
+from typing import TypedDict
 
 from langchain_core.tools import tool
 
@@ -43,6 +45,16 @@ LIKELY_ENTRY_POINTS = (
     "src/main.py",
     "src/index.js",
 )
+
+
+class SyntaxFinding(TypedDict):
+    category: str
+    severity: str
+    file: str
+    line: int | None
+    evidence: str
+    recommendation: str
+    verification_status: str
 
 
 def discover_files(config: ProjectConfig) -> list[str]:
@@ -170,11 +182,18 @@ def analyze_python_files(repository_path: str) -> str:
         return "No accessible Python files found; syntax scan not performed."
 
     syntax_errors: list[str] = []
+    syntax_findings: list[SyntaxFinding] = []
+    unreadable_files: list[str] = []
     for filename in python_files:
         try:
             source = (config.repository_path / filename).read_text(
                 encoding="utf-8"
             )
+        except (OSError, UnicodeDecodeError) as error:
+            unreadable_files.append(f"{filename}: {error}")
+            continue
+
+        try:
             ast.parse(source, filename=filename)
         except SyntaxError as error:
             location = (
@@ -183,18 +202,53 @@ def analyze_python_files(repository_path: str) -> str:
                 else filename
             )
             syntax_errors.append(f"{location}: {error.msg}")
+            syntax_findings.append(
+                {
+                    "category": "syntax_error",
+                    "severity": "error",
+                    "file": filename,
+                    "line": error.lineno,
+                    "evidence": error.msg,
+                    "recommendation": (
+                        "Correct the syntax at or near this location, then "
+                        "rerun the Python syntax scan."
+                    ),
+                    "verification_status": "not_fixed",
+                }
+            )
 
     if not syntax_errors:
-        return (
-            f"Python syntax scan passed: {len(python_files)} accessible "
-            "Python file(s) checked; no syntax errors found."
+        if not unreadable_files:
+            return (
+                f"Python syntax scan passed: {len(python_files)} accessible "
+                "Python file(s) checked; no syntax errors found."
+            )
+
+        result = (
+            f"Python syntax scan incomplete: unable to read "
+            f"{len(unreadable_files)} of {len(python_files)} accessible "
+            "Python file(s)."
+        )
+    else:
+        result = (
+            f"Python syntax errors found in {len(syntax_errors)} of "
+            f"{len(python_files)} accessible Python file(s):\n"
+            + "\n".join(f"- {error}" for error in syntax_errors)
         )
 
-    return (
-        f"Python syntax errors found in {len(syntax_errors)} of "
-        f"{len(python_files)} accessible Python file(s):\n"
-        + "\n".join(f"- {error}" for error in syntax_errors)
-    )
+    if unreadable_files:
+        result += (
+            "\nFiles not scanned because they could not be read:\n"
+            + "\n".join(f"- {filename}" for filename in unreadable_files)
+        )
+
+    if syntax_findings:
+        result += "\nStructured findings (JSON):\n" + json.dumps(
+            syntax_findings,
+            indent=2,
+        )
+
+    return result
 
 
 @tool

@@ -1,5 +1,6 @@
 from pathlib import Path
 import subprocess
+import json
 
 import pytest
 
@@ -193,6 +194,57 @@ def test_analyze_python_files_reports_syntax_error_line(tmp_path):
     assert "Python syntax errors found" in result
     assert "broken.py:2:" in result
     assert "'(' was never closed" in result
+    findings = json.loads(result.split("Structured findings (JSON):\n", 1)[1])
+    assert findings == [
+        {
+            "category": "syntax_error",
+            "severity": "error",
+            "file": "broken.py",
+            "line": 2,
+            "evidence": "'(' was never closed",
+            "recommendation": (
+                "Correct the syntax at or near this location, then "
+                "rerun the Python syntax scan."
+            ),
+            "verification_status": "not_fixed",
+        }
+    ]
+
+
+def test_analyze_python_files_reports_finding_without_line_number(
+    tmp_path,
+    monkeypatch,
+):
+    (tmp_path / "broken.py").write_text("invalid\n", encoding="utf-8")
+
+    def parse_without_location(source, filename=None):
+        raise SyntaxError("synthetic parser error")
+
+    monkeypatch.setattr("app.tools.ast.parse", parse_without_location)
+
+    result = analyze_python_files.invoke(
+        {"repository_path": str(tmp_path)}
+    )
+    findings = json.loads(result.split("Structured findings (JSON):\n", 1)[1])
+
+    assert findings[0]["file"] == "broken.py"
+    assert findings[0]["line"] is None
+    assert findings[0]["evidence"] == "synthetic parser error"
+
+
+def test_analyze_python_files_continues_after_invalidly_encoded_file(
+    tmp_path,
+):
+    (tmp_path / "invalid_encoding.py").write_bytes(b"\xff\xfe")
+    (tmp_path / "valid.py").write_text("value = 1\n", encoding="utf-8")
+
+    result = analyze_python_files.invoke(
+        {"repository_path": str(tmp_path)}
+    )
+
+    assert "Python syntax scan incomplete" in result
+    assert "invalid_encoding.py" in result
+    assert "1 of 2 accessible Python file(s)" in result
 
 
 def test_analyze_python_files_reports_no_python_files(tmp_path):
