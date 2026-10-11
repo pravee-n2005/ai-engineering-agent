@@ -17,6 +17,7 @@ from app.tools import (
     repository_overview,
     run_tests,
     search_code,
+    verify_finding,
 )
 
 
@@ -626,6 +627,155 @@ def test_parse_structured_findings_preserves_valid_findings():
             "verification_status": "not_fixed",
         }
     ]
+
+
+def test_verify_finding_reports_still_present(tmp_path):
+    (tmp_path / "sample.py").write_text(
+        "import unused_module\n",
+        encoding="utf-8",
+    )
+
+    result = verify_finding.invoke(
+        {
+            "repository_path": str(tmp_path),
+            "category": "unused_import",
+            "file": "sample.py",
+            "line": 1,
+            "evidence": (
+                "Imported binding 'unused_module' is not referenced: "
+                "import unused_module"
+            ),
+        }
+    )
+
+    assert result == "still_present"
+
+
+def test_verify_finding_reports_not_reproduced(tmp_path):
+    (tmp_path / "sample.py").write_text("value = 1\n", encoding="utf-8")
+
+    result = verify_finding.invoke(
+        {
+            "repository_path": str(tmp_path),
+            "category": "unused_import",
+            "file": "sample.py",
+            "line": 1,
+            "evidence": (
+                "Imported binding 'unused_module' is not referenced: "
+                "import unused_module"
+            ),
+        }
+    )
+
+    assert result.startswith("not_reproduced")
+    assert "does not prove the issue was fixed" in result
+
+
+def test_verify_finding_returns_inconclusive_for_invalid_path(tmp_path):
+    result = verify_finding.invoke(
+        {
+            "repository_path": str(tmp_path / "missing"),
+            "category": "unused_import",
+            "file": "sample.py",
+            "line": 1,
+            "evidence": "unused",
+        }
+    )
+
+    assert result.startswith("inconclusive")
+    assert "repository path" in result.lower()
+
+
+def test_verify_finding_returns_inconclusive_for_incomplete_scan(
+    tmp_path,
+    monkeypatch,
+):
+    (tmp_path / "sample.py").write_text("import unused_module\n", encoding="utf-8")
+
+    monkeypatch.setattr(
+        "app.tools.analyze_python_files.func",
+        lambda **kwargs: (
+            "Python syntax scan incomplete: unable to read 1 of 1 accessible "
+            "Python file(s)."
+        ),
+    )
+
+    result = verify_finding.invoke(
+        {
+            "repository_path": str(tmp_path),
+            "category": "unused_import",
+            "file": "sample.py",
+            "line": 1,
+            "evidence": "Imported binding 'unused_module' is not referenced: import unused_module",
+        }
+    )
+
+    assert result.startswith("inconclusive")
+    assert "incomplete" in result.lower()
+
+
+def test_verify_finding_handles_malformed_analysis_output(
+    tmp_path,
+    monkeypatch,
+):
+    (tmp_path / "sample.py").write_text("print('hello')\n", encoding="utf-8")
+
+    monkeypatch.setattr(
+        "app.tools.analyze_python_files.func",
+        lambda **kwargs: "Python syntax scan passed: 1 file checked.\nStructured findings (JSON):\nnot json",
+    )
+
+    result = verify_finding.invoke(
+        {
+            "repository_path": str(tmp_path),
+            "category": "unused_import",
+            "file": "sample.py",
+            "line": 1,
+            "evidence": "unused",
+        }
+    )
+
+    assert result.startswith("inconclusive")
+    assert "parse" in result.lower()
+
+
+def test_verify_finding_returns_inconclusive_for_syntax_error_with_unreadable_file(
+    tmp_path,
+    monkeypatch,
+):
+    (tmp_path / "broken.py").write_text(
+        "def broken():\n    return (\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "unreadable.py").write_bytes(b"\xff\xfe")
+
+    monkeypatch.setattr(
+        "app.tools.analyze_python_files.func",
+        lambda **kwargs: (
+            "Python syntax errors found in 1 of 2 accessible Python file(s):\n"
+            "- broken.py:2: '(' was never closed\n"
+            "Files not scanned because they could not be read:\n"
+            "- unreadable.py\n"
+            "Structured findings (JSON):\n"
+            "[{\"category\": \"syntax_error\", \"severity\": \"error\", "
+            "\"file\": \"broken.py\", \"line\": 2, \"evidence\": \"'(' was never closed\", "
+            "\"recommendation\": \"Correct the syntax at or near this location, then rerun the Python syntax scan.\", "
+            "\"verification_status\": \"not_fixed\"}]"
+        ),
+    )
+
+    result = verify_finding.invoke(
+        {
+            "repository_path": str(tmp_path),
+            "category": "unused_import",
+            "file": "sample.py",
+            "line": 1,
+            "evidence": "unused",
+        }
+    )
+
+    assert result.startswith("inconclusive")
+    assert "could not be read" in result.lower()
 
 
 def test_analyze_repository_handles_unparseable_structured_findings(

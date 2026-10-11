@@ -414,6 +414,17 @@ def _parse_structured_findings(report: str) -> tuple[list[dict], str | None]:
     return findings, None
 
 
+def _normalize_relative_file(file_path: str, repository: Path) -> str:
+    candidate = Path(file_path)
+    if candidate.is_absolute():
+        try:
+            return candidate.relative_to(repository).as_posix()
+        except ValueError:
+            return candidate.as_posix().lstrip("/")
+
+    return candidate.as_posix().lstrip("./")
+
+
 def _summarize_quality_findings(findings: list[dict]) -> str:
     quality_findings = [
         finding
@@ -543,6 +554,116 @@ def analyze_repository(repository_path: str) -> str:
             f"Git Status\n{git_section}",
             "Summary\n" + "\n".join(summary),
         ]
+    )
+
+
+@tool
+def verify_finding(
+    repository_path: str,
+    category: str,
+    file: str,
+    line: int | None,
+    evidence: str,
+) -> str:
+    """Check whether a previously reported finding is still reproduced."""
+
+    try:
+        config = ProjectConfig(repository_path)
+    except ValueError as error:
+        return f"inconclusive: invalid repository path: {error}"
+
+    category = (category or "").strip()
+    file_name = (file or "").strip()
+    evidence_text = (evidence or "").strip()
+
+    if not category or not file_name or not evidence_text:
+        return "inconclusive: category, file, and evidence are required."
+
+    if line is not None:
+        try:
+            line_number = int(line)
+        except (TypeError, ValueError):
+            return "inconclusive: line must be an integer or null."
+        if line_number < 1:
+            return "inconclusive: line must be at least 1."
+    else:
+        line_number = None
+
+    try:
+        analysis = analyze_python_files.invoke(
+            {"repository_path": str(config.repository_path)}
+        )
+    except Exception as error:
+        return f"inconclusive: analysis could not be completed: {error}"
+
+    if not isinstance(analysis, str):
+        return "inconclusive: analysis output was not a valid string."
+
+    analysis_lower = analysis.lower()
+    incomplete_notice = (
+        "python syntax scan incomplete:" in analysis_lower
+        or "no accessible python files found; syntax scan not performed."
+        in analysis_lower
+        or "unable to read" in analysis_lower
+        or "could not be read" in analysis_lower
+    )
+
+    if incomplete_notice and not analysis.startswith("Python syntax errors found"):
+        return (
+            "inconclusive: current analysis is incomplete; the file cannot "
+            "be scanned reliably."
+        )
+
+    if analysis.startswith("Error:"):
+        return (
+            "inconclusive: current analysis failed and could not be compared "
+            "reliably."
+        )
+
+    findings, parse_error = _parse_structured_findings(analysis)
+    if parse_error is not None:
+        return (
+            "inconclusive: current analysis output could not be parsed "
+            f"reliably: {parse_error}"
+        )
+
+    normalized_original = {
+        "category": category,
+        "file": _normalize_relative_file(file_name, config.repository_path),
+        "line": line_number,
+        "evidence": evidence_text,
+    }
+
+    for finding in findings:
+        if not isinstance(finding, dict):
+            return "inconclusive: current findings list contains invalid entries."
+
+        current_category = str(finding.get("category", "")).strip()
+        current_file = _normalize_relative_file(
+            str(finding.get("file", "")),
+            config.repository_path,
+        )
+        current_line = finding.get("line")
+        current_evidence = str(finding.get("evidence", "")).strip()
+
+        if (
+            current_category == normalized_original["category"]
+            and current_file == normalized_original["file"]
+            and current_line == normalized_original["line"]
+            and current_evidence == normalized_original["evidence"]
+        ):
+            return "still_present"
+
+    if incomplete_notice:
+        return (
+            "inconclusive: current analysis is incomplete because at least one "
+            "file could not be read; the finding could not be verified."
+        )
+
+    return (
+        "not_reproduced: the exact finding is no longer reported by the "
+        "completed scan. This does not prove the issue was fixed; it may "
+        "have moved, changed, or been resolved differently."
     )
 
 
