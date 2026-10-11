@@ -567,6 +567,8 @@ def test_analyze_repository_summarizes_warning_findings(tmp_path, monkeypatch):
     assert "warnings: 1" in result
     assert "unused_import" in result
     assert "verification_status: not_fixed" in result
+    summary = result.split("Summary\n", 1)[1]
+    assert "Code quality findings: warnings: 1" in summary
 
 
 def test_analyze_repository_keeps_syntax_errors_separate_from_quality_findings(

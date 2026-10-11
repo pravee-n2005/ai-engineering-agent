@@ -542,6 +542,7 @@ def analyze_repository(repository_path: str) -> str:
     summary = [
         f"- {syntax_summary}",
         f"- {git_summary}",
+        f"- Code quality findings: {quality_summary}",
         "- A passing Python syntax scan does not establish that the "
         "repository is bug-free.",
     ]
