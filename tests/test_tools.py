@@ -20,6 +20,7 @@ from app.tools import (
     run_tests,
     search_code,
     verify_finding,
+    verify_patch,
 )
 
 
@@ -714,6 +715,124 @@ def test_verify_finding_returns_inconclusive_for_incomplete_scan(
 
     assert result.startswith("inconclusive")
     assert "incomplete" in result.lower()
+
+
+def test_verify_patch_reports_passing_tests_and_remaining_finding(
+    tmp_path,
+    monkeypatch,
+):
+    (tmp_path / "sample.py").write_text("import unused_module\n", encoding="utf-8")
+
+    monkeypatch.setattr(
+        "app.tools.run_tests.func",
+        lambda **kwargs: "Command: pytest\nExit code: 0\n\nSTDOUT:\n4 passed\n",
+    )
+    monkeypatch.setattr(
+        "app.tools.analyze_python_files.func",
+        lambda **kwargs: (
+            "Python syntax scan passed: 1 accessible Python file(s) checked; "
+            "no syntax errors found.\n"
+            "Structured findings (JSON):\n"
+            "[{\"category\": \"unused_import\", \"severity\": \"warning\", "
+            "\"file\": \"sample.py\", \"line\": 1, \"evidence\": \"Imported binding 'unused_module' is not referenced: import unused_module\", "
+            "\"recommendation\": \"Remove the import if it is not needed.\", \"verification_status\": \"not_fixed\"}]"
+        ),
+    )
+
+    result = verify_patch.invoke(
+        {
+            "repository_path": str(tmp_path),
+            "file_path": "sample.py",
+            "category": "unused_import",
+            "evidence": "Imported binding 'unused_module' is not referenced: import unused_module",
+        }
+    )
+    payload = json.loads(result)
+
+    assert payload["tests_status"] == "passed"
+    assert payload["finding_status"] == "still_present"
+    assert "not prove the repository is bug-free" in payload["tests_explanation"].lower()
+
+
+def test_verify_patch_reports_failing_tests_and_not_reproduced_finding(
+    tmp_path,
+    monkeypatch,
+):
+    (tmp_path / "sample.py").write_text("value = 1\n", encoding="utf-8")
+
+    monkeypatch.setattr(
+        "app.tools.run_tests.func",
+        lambda **kwargs: "Command: pytest\nExit code: 1\n\nSTDOUT:\n1 failed\n",
+    )
+    monkeypatch.setattr(
+        "app.tools.analyze_python_files.func",
+        lambda **kwargs: (
+            "Python syntax scan passed: 1 accessible Python file(s) checked; "
+            "no syntax errors found."
+        ),
+    )
+
+    result = verify_patch.invoke(
+        {
+            "repository_path": str(tmp_path),
+            "file_path": "sample.py",
+            "category": "unused_import",
+            "evidence": "Imported binding 'unused_module' is not referenced: import unused_module",
+        }
+    )
+    payload = json.loads(result)
+
+    assert payload["tests_status"] == "failed"
+    assert payload["finding_status"] == "not_reproduced"
+    assert "not prove the issue was fixed" in payload["finding_explanation"].lower()
+
+
+def test_verify_patch_rejects_invalid_path(tmp_path):
+    result = verify_patch.invoke(
+        {
+            "repository_path": str(tmp_path / "missing"),
+            "file_path": "sample.py",
+            "category": "unused_import",
+            "evidence": "unused",
+        }
+    )
+    payload = json.loads(result)
+
+    assert payload["tests_status"] == "inconclusive"
+    assert payload["finding_status"] == "inconclusive"
+
+
+def test_verify_patch_reports_inconclusive_when_analysis_is_incomplete(
+    tmp_path,
+    monkeypatch,
+):
+    (tmp_path / "sample.py").write_text("import unused_module\n", encoding="utf-8")
+
+    monkeypatch.setattr(
+        "app.tools.run_tests.func",
+        lambda **kwargs: "Command: pytest\nExit code: 0\n\nSTDOUT:\npassed\n",
+    )
+    monkeypatch.setattr(
+        "app.tools.analyze_python_files.func",
+        lambda **kwargs: (
+            "Python syntax scan incomplete: unable to read 1 of 1 accessible "
+            "Python file(s)."
+        ),
+    )
+
+    result = verify_patch.invoke(
+        {
+            "repository_path": str(tmp_path),
+            "file_path": "sample.py",
+            "category": "unused_import",
+            "evidence": "Imported binding 'unused_module' is not referenced: import unused_module",
+        }
+    )
+    payload = json.loads(result)
+
+    assert payload["tests_status"] == "passed"
+    assert payload["finding_status"] == "inconclusive"
+    assert "incomplete" in payload["finding_explanation"].lower()
 
 
 def test_verify_finding_handles_malformed_analysis_output(

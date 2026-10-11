@@ -824,6 +824,209 @@ def apply_patch(
 
 
 @tool
+def verify_patch(
+    repository_path: str,
+    file_path: str,
+    category: str,
+    evidence: str,
+) -> str:
+    """Verify a post-patch result by combining test execution and analysis."""
+
+    try:
+        config = ProjectConfig(repository_path)
+    except ValueError as error:
+        return json.dumps(
+            {
+                "tests_status": "inconclusive",
+                "tests_explanation": f"Invalid repository path: {error}",
+                "finding_status": "inconclusive",
+                "finding_explanation": f"Invalid repository path: {error}",
+            }
+        )
+
+    if not file_path or not str(file_path).strip():
+        return json.dumps(
+            {
+                "tests_status": "inconclusive",
+                "tests_explanation": "Target file path is required.",
+                "finding_status": "inconclusive",
+                "finding_explanation": "Target file path is required.",
+            }
+        )
+
+    requested_path = Path(str(file_path))
+
+    if requested_path.is_absolute():
+        return json.dumps(
+            {
+                "tests_status": "inconclusive",
+                "tests_explanation": "Absolute file paths are not allowed.",
+                "finding_status": "inconclusive",
+                "finding_explanation": "Absolute file paths are not allowed.",
+            }
+        )
+
+    if ".." in requested_path.parts:
+        return json.dumps(
+            {
+                "tests_status": "inconclusive",
+                "tests_explanation": "Path traversal is not allowed.",
+                "finding_status": "inconclusive",
+                "finding_explanation": "Path traversal is not allowed.",
+            }
+        )
+
+    if requested_path.name in BLOCKED_FILES:
+        return json.dumps(
+            {
+                "tests_status": "inconclusive",
+                "tests_explanation": "Access to sensitive files is blocked.",
+                "finding_status": "inconclusive",
+                "finding_explanation": "Access to sensitive files is blocked.",
+            }
+        )
+
+    if requested_path.suffix.lower() in BLOCKED_EXTENSIONS:
+        return json.dumps(
+            {
+                "tests_status": "inconclusive",
+                "tests_explanation": "Access to sensitive file types is blocked.",
+                "finding_status": "inconclusive",
+                "finding_explanation": "Access to sensitive file types is blocked.",
+            }
+        )
+
+    target_path = (config.repository_path / requested_path).resolve()
+
+    try:
+        target_path.relative_to(config.repository_path)
+    except ValueError:
+        return json.dumps(
+            {
+                "tests_status": "inconclusive",
+                "tests_explanation": "Requested file is outside the repository.",
+                "finding_status": "inconclusive",
+                "finding_explanation": "Requested file is outside the repository.",
+            }
+        )
+
+    if not target_path.exists() or not target_path.is_file():
+        return json.dumps(
+            {
+                "tests_status": "inconclusive",
+                "tests_explanation": "Target file does not exist or is not a file.",
+                "finding_status": "inconclusive",
+                "finding_explanation": "Target file does not exist or is not a file.",
+            }
+        )
+
+    tests_status = "inconclusive"
+    tests_explanation = "Test execution did not complete."
+    try:
+        tests_output = run_tests.invoke({"repository_path": str(config.repository_path)})
+    except Exception as error:
+        tests_explanation = f"Tests could not be run: {error}"
+    else:
+        if not isinstance(tests_output, str):
+            tests_explanation = "Tests returned non-string output and could not be interpreted."
+        elif "Exit code: 0" in tests_output:
+            tests_status = "passed"
+            tests_explanation = (
+                "The configured test command exited successfully; this does not "
+                "prove the repository is bug-free."
+            )
+        elif "Exit code:" in tests_output:
+            tests_status = "failed"
+            tests_explanation = (
+                "The configured test command exited with a non-zero status."
+            )
+        elif (
+            "could not be executed" in tests_output.lower()
+            or "Unable to determine a supported test command" in tests_output
+            or "timed out" in tests_output.lower()
+        ):
+            tests_explanation = tests_output
+        else:
+            tests_explanation = "The test output could not be interpreted reliably."
+
+    finding_status = "inconclusive"
+    finding_explanation = "Analysis could not be completed."
+    try:
+        analysis_output = analyze_python_files.invoke(
+            {"repository_path": str(config.repository_path)}
+        )
+    except Exception as error:
+        finding_explanation = f"Analysis could not be completed: {error}"
+    else:
+        if not isinstance(analysis_output, str):
+            finding_explanation = "Analysis returned non-string output."
+        else:
+            lower = analysis_output.lower()
+            if (
+                analysis_output.startswith("Error:")
+                or "python syntax scan incomplete:" in lower
+                or "unable to read" in lower
+                or "could not be read" in lower
+                or "no accessible python files found; syntax scan not performed."
+                in lower
+            ):
+                finding_explanation = (
+                    "The current analysis is incomplete, so the finding could not "
+                    "be verified reliably."
+                )
+            else:
+                findings, parse_error = _parse_structured_findings(
+                    analysis_output
+                )
+                if parse_error is not None:
+                    finding_explanation = (
+                        "The current analysis output could not be parsed "
+                        f"reliably: {parse_error}"
+                    )
+                else:
+                    requested_file = _normalize_relative_file(
+                        str(file_path),
+                        config.repository_path,
+                    )
+                    for finding in findings:
+                        if not isinstance(finding, dict):
+                            continue
+                        if (
+                            str(finding.get("category", "")).strip() == category
+                            and _normalize_relative_file(
+                                str(finding.get("file", "")),
+                                config.repository_path,
+                            )
+                            == requested_file
+                            and str(finding.get("evidence", "")).strip()
+                            == evidence
+                        ):
+                            finding_status = "still_present"
+                            finding_explanation = (
+                                "The same category, file, and evidence are still "
+                                "reported in the current analysis."
+                            )
+                            break
+                    else:
+                        finding_status = "not_reproduced"
+                        finding_explanation = (
+                            "The exact finding is no longer reported by the "
+                            "completed scan. This does not prove the issue was "
+                            "fixed; it may have moved or changed."
+                        )
+
+    return json.dumps(
+        {
+            "tests_status": tests_status,
+            "tests_explanation": tests_explanation,
+            "finding_status": finding_status,
+            "finding_explanation": finding_explanation,
+        },
+        indent=2,
+    )
+
+
+@tool
 def read_file(repository_path: str, filename: str) -> str:
     """
     Read a text file from the configured repository.
