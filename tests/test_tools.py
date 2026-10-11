@@ -13,6 +13,7 @@ from app.tools import (
     analyze_repository,
     git_log,
     git_status,
+    propose_patch,
     read_file,
     repository_overview,
     run_tests,
@@ -776,6 +777,97 @@ def test_verify_finding_returns_inconclusive_for_syntax_error_with_unreadable_fi
 
     assert result.startswith("inconclusive")
     assert "could not be read" in result.lower()
+
+
+def test_propose_patch_generates_diff_for_valid_proposal(tmp_path):
+    target = tmp_path / "sample.py"
+    target.write_text("print('hello')\n", encoding="utf-8")
+
+    result = propose_patch.invoke(
+        {
+            "repository_path": str(tmp_path),
+            "file_path": "sample.py",
+            "proposed_content": "print('hello world')\n",
+        }
+    )
+
+    assert "--- sample.py" in result
+    assert "+++ sample.py" in result
+    assert "print('hello')" in result
+    assert "print('hello world')" in result
+    assert "Patch proposal only: this change has not been applied" in result
+
+
+def test_propose_patch_handles_unchanged_content(tmp_path):
+    target = tmp_path / "sample.py"
+    target.write_text("print('hello')\n", encoding="utf-8")
+
+    result = propose_patch.invoke(
+        {
+            "repository_path": str(tmp_path),
+            "file_path": "sample.py",
+            "proposed_content": "print('hello')\n",
+        }
+    )
+
+    assert "No changes proposed" in result
+    assert "not been applied" in result
+
+
+def test_propose_patch_returns_error_for_missing_file(tmp_path):
+    result = propose_patch.invoke(
+        {
+            "repository_path": str(tmp_path),
+            "file_path": "missing.py",
+            "proposed_content": "print('new')\n",
+        }
+    )
+
+    assert result.startswith("Error:")
+    assert "does not exist" in result
+
+
+def test_propose_patch_rejects_path_traversal(tmp_path):
+    (tmp_path / "safe.py").write_text("print('safe')\n", encoding="utf-8")
+
+    result = propose_patch.invoke(
+        {
+            "repository_path": str(tmp_path),
+            "file_path": "../outside.py",
+            "proposed_content": "print('bad')\n",
+        }
+    )
+
+    assert result.startswith("Error:")
+    assert "path traversal" in result.lower()
+
+
+def test_propose_patch_rejects_absolute_paths(tmp_path):
+    result = propose_patch.invoke(
+        {
+            "repository_path": str(tmp_path),
+            "file_path": "/tmp/evil.py",
+            "proposed_content": "print('bad')\n",
+        }
+    )
+
+    assert result.startswith("Error:")
+    assert "absolute file paths" in result.lower()
+
+
+def test_propose_patch_rejects_sensitive_files(tmp_path):
+    (tmp_path / ".env").write_text("SECRET=1\n", encoding="utf-8")
+
+    result = propose_patch.invoke(
+        {
+            "repository_path": str(tmp_path),
+            "file_path": ".env",
+            "proposed_content": "SECRET=2\n",
+        }
+    )
+
+    assert result.startswith("Error:")
+    assert "sensitive" in result.lower()
 
 
 def test_analyze_repository_handles_unparseable_structured_findings(

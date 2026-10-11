@@ -1,4 +1,5 @@
 import ast
+import difflib
 import json
 from pathlib import Path
 import subprocess
@@ -664,6 +665,85 @@ def verify_finding(
         "not_reproduced: the exact finding is no longer reported by the "
         "completed scan. This does not prove the issue was fixed; it may "
         "have moved, changed, or been resolved differently."
+    )
+
+
+@tool
+def propose_patch(
+    repository_path: str,
+    file_path: str,
+    proposed_content: str,
+) -> str:
+    """Show a unified diff for a proposed local file change without applying it."""
+
+    try:
+        config = ProjectConfig(repository_path)
+    except ValueError as error:
+        return f"Error: {error}"
+
+    if not file_path or not str(file_path).strip():
+        return "Error: file path is required."
+
+    requested_path = Path(str(file_path))
+
+    if requested_path.is_absolute():
+        return "Error: absolute file paths are not allowed."
+
+    if ".." in requested_path.parts:
+        return "Error: path traversal is not allowed."
+
+    if requested_path.name in BLOCKED_FILES:
+        return "Error: access to sensitive files is blocked."
+
+    if requested_path.suffix.lower() in BLOCKED_EXTENSIONS:
+        return "Error: access to sensitive file types is blocked."
+
+    target_path = (config.repository_path / requested_path).resolve()
+
+    try:
+        target_path.relative_to(config.repository_path)
+    except ValueError:
+        return "Error: requested file is outside the repository."
+
+    if not target_path.exists():
+        return f"Error: file does not exist: {file_path}"
+
+    if not target_path.is_file():
+        return f"Error: path is not a file: {file_path}"
+
+    try:
+        current_content = target_path.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        return "Error: file is not a UTF-8 text file."
+    except OSError as error:
+        return f"Error reading file: {error}"
+
+    if proposed_content == current_content:
+        return (
+            "No changes proposed: the file content is unchanged.\n\n"
+            "Patch proposal only: this change has not been applied to the "
+            "repository."
+        )
+
+    diff = "\n".join(
+        difflib.unified_diff(
+            current_content.splitlines(True),
+            proposed_content.splitlines(True),
+            fromfile=str(requested_path),
+            tofile=str(requested_path),
+        )
+    )
+
+    if not diff:
+        return (
+            "No changes proposed: the file content is unchanged.\n\n"
+            "Patch proposal only: this change has not been applied to the "
+            "repository."
+        )
+
+    return (
+        f"{diff}\n\nPatch proposal only: this change has not been applied to "
+        "the repository."
     )
 
 
