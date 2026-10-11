@@ -748,6 +748,82 @@ def propose_patch(
 
 
 @tool
+def apply_patch(
+    repository_path: str,
+    file_path: str,
+    expected_original_content: str,
+    proposed_content: str,
+    approval: bool | None = None,
+) -> str:
+    """Apply a local file update only after an explicit approval gate."""
+
+    try:
+        config = ProjectConfig(repository_path)
+    except ValueError as error:
+        return f"Error: {error}"
+
+    if approval is not True:
+        return "Error: approval must be exactly true."
+
+    if not file_path or not str(file_path).strip():
+        return "Error: file path is required."
+
+    requested_path = Path(str(file_path))
+
+    if requested_path.is_absolute():
+        return "Error: absolute file paths are not allowed."
+
+    if ".." in requested_path.parts:
+        return "Error: path traversal is not allowed."
+
+    if requested_path.name in BLOCKED_FILES:
+        return "Error: access to sensitive files is blocked."
+
+    if requested_path.suffix.lower() in BLOCKED_EXTENSIONS:
+        return "Error: access to sensitive file types is blocked."
+
+    target_path = (config.repository_path / requested_path).resolve()
+
+    try:
+        target_path.relative_to(config.repository_path)
+    except ValueError:
+        return "Error: requested file is outside the repository."
+
+    if not target_path.exists():
+        return f"Error: file does not exist: {file_path}"
+
+    if not target_path.is_file():
+        return f"Error: path is not a file: {file_path}"
+
+    try:
+        current_content = target_path.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        return "Error: file is not a UTF-8 text file."
+    except OSError as error:
+        return f"Error reading file: {error}"
+
+    if current_content != expected_original_content:
+        return (
+            "Error: patch rejected as stale because the file content no longer "
+            "matches the expected original content; the file may have changed "
+            "since the patch was proposed."
+        )
+
+    if proposed_content == current_content:
+        return "No changes applied: the file already contains the proposed content."
+
+    try:
+        target_path.write_text(proposed_content, encoding="utf-8")
+    except OSError as error:
+        return f"Error writing file: {error}"
+
+    return (
+        "Patch applied successfully."
+        " The file was updated only after explicit approval was provided."
+    )
+
+
+@tool
 def read_file(repository_path: str, filename: str) -> str:
     """
     Read a text file from the configured repository.

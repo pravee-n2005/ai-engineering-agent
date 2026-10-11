@@ -7,6 +7,7 @@ import pytest
 from app.config import ProjectConfig
 from app.tools import (
     _parse_structured_findings,
+    apply_patch,
     discover_files,
     discover_repository,
     analyze_python_files,
@@ -868,6 +869,135 @@ def test_propose_patch_rejects_sensitive_files(tmp_path):
 
     assert result.startswith("Error:")
     assert "sensitive" in result.lower()
+
+
+def test_apply_patch_applies_approved_change(tmp_path):
+    target = tmp_path / "sample.py"
+    target.write_text("print('hello')\n", encoding="utf-8")
+
+    result = apply_patch.invoke(
+        {
+            "repository_path": str(tmp_path),
+            "file_path": "sample.py",
+            "expected_original_content": "print('hello')\n",
+            "proposed_content": "print('hello world')\n",
+            "approval": True,
+        }
+    )
+
+    assert result.startswith("Patch applied successfully")
+    assert target.read_text(encoding="utf-8") == "print('hello world')\n"
+
+
+def test_apply_patch_requires_approval(tmp_path):
+    target = tmp_path / "sample.py"
+    target.write_text("print('hello')\n", encoding="utf-8")
+
+    result = apply_patch.invoke(
+        {
+            "repository_path": str(tmp_path),
+            "file_path": "sample.py",
+            "expected_original_content": "print('hello')\n",
+            "proposed_content": "print('hello world')\n",
+            "approval": False,
+        }
+    )
+
+    assert result.startswith("Error:")
+    assert "approval" in result.lower()
+    assert target.read_text(encoding="utf-8") == "print('hello')\n"
+
+
+def test_apply_patch_rejects_missing_approval(tmp_path):
+    target = tmp_path / "sample.py"
+    target.write_text("print('hello')\n", encoding="utf-8")
+
+    result = apply_patch.invoke(
+        {
+            "repository_path": str(tmp_path),
+            "file_path": "sample.py",
+            "expected_original_content": "print('hello')\n",
+            "proposed_content": "print('hello world')\n",
+        }
+    )
+
+    assert result.startswith("Error:")
+    assert "approval" in result.lower()
+    assert target.read_text(encoding="utf-8") == "print('hello')\n"
+
+
+def test_apply_patch_rejects_stale_content(tmp_path):
+    target = tmp_path / "sample.py"
+    target.write_text("print('updated')\n", encoding="utf-8")
+
+    result = apply_patch.invoke(
+        {
+            "repository_path": str(tmp_path),
+            "file_path": "sample.py",
+            "expected_original_content": "print('hello')\n",
+            "proposed_content": "print('hello world')\n",
+            "approval": True,
+        }
+    )
+
+    assert "stale" in result.lower()
+    assert target.read_text(encoding="utf-8") == "print('updated')\n"
+
+
+def test_apply_patch_rejects_path_traversal(tmp_path):
+    target = tmp_path / "safe.py"
+    target.write_text("print('hello')\n", encoding="utf-8")
+
+    result = apply_patch.invoke(
+        {
+            "repository_path": str(tmp_path),
+            "file_path": "../outside.py",
+            "expected_original_content": "print('hello')\n",
+            "proposed_content": "print('bad')\n",
+            "approval": True,
+        }
+    )
+
+    assert result.startswith("Error:")
+    assert "path traversal" in result.lower()
+    assert target.read_text(encoding="utf-8") == "print('hello')\n"
+
+
+def test_apply_patch_rejects_sensitive_files(tmp_path):
+    target = tmp_path / ".env"
+    target.write_text("SECRET=1\n", encoding="utf-8")
+
+    result = apply_patch.invoke(
+        {
+            "repository_path": str(tmp_path),
+            "file_path": ".env",
+            "expected_original_content": "SECRET=1\n",
+            "proposed_content": "SECRET=2\n",
+            "approval": True,
+        }
+    )
+
+    assert result.startswith("Error:")
+    assert "sensitive" in result.lower()
+    assert target.read_text(encoding="utf-8") == "SECRET=1\n"
+
+
+def test_apply_patch_handles_unchanged_content(tmp_path):
+    target = tmp_path / "sample.py"
+    target.write_text("print('hello')\n", encoding="utf-8")
+
+    result = apply_patch.invoke(
+        {
+            "repository_path": str(tmp_path),
+            "file_path": "sample.py",
+            "expected_original_content": "print('hello')\n",
+            "proposed_content": "print('hello')\n",
+            "approval": True,
+        }
+    )
+
+    assert "No changes applied" in result
+    assert target.read_text(encoding="utf-8") == "print('hello')\n"
 
 
 def test_analyze_repository_handles_unparseable_structured_findings(
