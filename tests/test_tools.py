@@ -6,6 +6,7 @@ import pytest
 
 from app.config import ProjectConfig
 from app.tools import (
+    _parse_structured_findings,
     discover_files,
     discover_repository,
     analyze_python_files,
@@ -518,3 +519,135 @@ def test_analyze_repository_handles_git_unavailable_without_losing_findings(
     assert "Python syntax scan passed" in result
     assert "Git is not installed or not available" in result
     assert "Repository Overview" in result
+
+
+def test_analyze_repository_reports_clean_repository_without_quality_findings(
+    tmp_path,
+    monkeypatch,
+):
+    (tmp_path / "main.py").write_text("print('hello')\n", encoding="utf-8")
+
+    def mock_git_run(command, **kwargs):
+        stdout = "main\n" if command[1] == "branch" else ""
+        return subprocess.CompletedProcess(command, 0, stdout, "")
+
+    monkeypatch.setattr("app.tools.subprocess.run", mock_git_run)
+
+    result = analyze_repository.invoke(
+        {"repository_path": str(tmp_path)}
+    )
+
+    assert "Python syntax scan passed" in result
+    assert "Code Quality Findings" in result
+    assert "No code quality findings detected" in result
+    assert "Summary" in result
+
+
+def test_analyze_repository_summarizes_warning_findings(tmp_path, monkeypatch):
+    (tmp_path / "warnings.py").write_text(
+        "import unused_module\n",
+        encoding="utf-8",
+    )
+
+    def mock_git_run(command, **kwargs):
+        stdout = "main\n" if command[1] == "branch" else ""
+        return subprocess.CompletedProcess(command, 0, stdout, "")
+
+    monkeypatch.setattr("app.tools.subprocess.run", mock_git_run)
+
+    result = analyze_repository.invoke(
+        {"repository_path": str(tmp_path)}
+    )
+
+    assert "Code Quality Findings" in result
+    assert "warnings: 1" in result
+    assert "unused_import" in result
+    assert "verification_status: not_fixed" in result
+
+
+def test_analyze_repository_keeps_syntax_errors_separate_from_quality_findings(
+    tmp_path,
+    monkeypatch,
+):
+    (tmp_path / "broken.py").write_text(
+        "def broken():\n    return (\n",
+        encoding="utf-8",
+    )
+
+    def mock_git_run(command, **kwargs):
+        stdout = "main\n" if command[1] == "branch" else ""
+        return subprocess.CompletedProcess(command, 0, stdout, "")
+
+    monkeypatch.setattr("app.tools.subprocess.run", mock_git_run)
+
+    result = analyze_repository.invoke(
+        {"repository_path": str(tmp_path)}
+    )
+
+    assert "Python syntax errors detected" in result
+    assert "syntax_error" in result
+    assert "Code Quality Findings" in result
+    assert "No code quality findings detected" in result
+
+
+def test_parse_structured_findings_rejects_non_dictionary_entries():
+    report = (
+        "Python syntax scan passed: 1 file checked.\n"
+        "Structured findings (JSON):\n"
+        "[{\"category\": \"unused_import\"}, \"bad\"]"
+    )
+
+    findings, error = _parse_structured_findings(report)
+
+    assert findings == []
+    assert error == "Structured findings list contains non-dictionary entries."
+
+
+def test_parse_structured_findings_preserves_valid_findings():
+    report = (
+        "Python syntax scan passed: 1 file checked.\n"
+        "Structured findings (JSON):\n"
+        "[{\"category\": \"unused_import\", \"severity\": \"warning\", "
+        "\"file\": \"example.py\", \"line\": 1, \"evidence\": \"import x\", "
+        "\"recommendation\": \"remove it\", \"verification_status\": \"not_fixed\"}]"
+    )
+
+    findings, error = _parse_structured_findings(report)
+
+    assert error is None
+    assert findings == [
+        {
+            "category": "unused_import",
+            "severity": "warning",
+            "file": "example.py",
+            "line": 1,
+            "evidence": "import x",
+            "recommendation": "remove it",
+            "verification_status": "not_fixed",
+        }
+    ]
+
+
+def test_analyze_repository_handles_unparseable_structured_findings(
+    tmp_path,
+    monkeypatch,
+):
+    (tmp_path / "main.py").write_text("print('hello')\n", encoding="utf-8")
+
+    def mock_git_run(command, **kwargs):
+        stdout = "main\n" if command[1] == "branch" else ""
+        return subprocess.CompletedProcess(command, 0, stdout, "")
+
+    monkeypatch.setattr("app.tools.subprocess.run", mock_git_run)
+    monkeypatch.setattr(
+        "app.tools.analyze_python_files.func",
+        lambda **kwargs: "Python syntax scan passed: 1 file checked.\nStructured findings (JSON):\nnot json",
+    )
+
+    result = analyze_repository.invoke(
+        {"repository_path": str(tmp_path)}
+    )
+
+    assert "Python syntax scan passed" in result
+    assert "Code Quality Findings" in result
+    assert "could not parse structured findings" in result.lower()

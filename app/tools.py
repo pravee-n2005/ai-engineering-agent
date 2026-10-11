@@ -391,6 +391,99 @@ def analyze_python_files(repository_path: str) -> str:
     return result
 
 
+def _parse_structured_findings(report: str) -> tuple[list[dict], str | None]:
+    marker = "Structured findings (JSON):"
+    if marker not in report:
+        return [], None
+
+    payload = report.split(marker, 1)[1].strip()
+    if not payload:
+        return [], None
+
+    try:
+        findings = json.loads(payload)
+    except json.JSONDecodeError:
+        return [], "Could not parse structured findings JSON."
+
+    if not isinstance(findings, list):
+        return [], "Structured findings were not provided as a JSON list."
+
+    if any(not isinstance(item, dict) for item in findings):
+        return [], "Structured findings list contains non-dictionary entries."
+
+    return findings, None
+
+
+def _summarize_quality_findings(findings: list[dict]) -> str:
+    quality_findings = [
+        finding
+        for finding in findings
+        if finding.get("category") != "syntax_error"
+    ]
+
+    if not quality_findings:
+        return "No code quality findings detected."
+
+    severities: dict[str, int] = {"error": 0, "warning": 0}
+    categories: dict[str, int] = {}
+
+    for finding in quality_findings:
+        severity = str(finding.get("severity", "")).lower()
+        if severity == "error":
+            severities["error"] += 1
+        elif severity == "warning":
+            severities["warning"] += 1
+
+        category = str(finding.get("category", "unknown"))
+        categories[category] = categories.get(category, 0) + 1
+
+    summary = []
+    if severities["error"]:
+        summary.append(f"errors: {severities['error']}")
+    if severities["warning"]:
+        summary.append(f"warnings: {severities['warning']}")
+    if categories:
+        summary.append(
+            "by category: "
+            + ", ".join(
+                f"{category}: {count}"
+                for category, count in sorted(categories.items())
+            )
+        )
+
+    return "; ".join(summary) if summary else "No code quality findings detected."
+
+
+def _format_detailed_findings(findings: list[dict]) -> str:
+    if not findings:
+        return "None recorded."
+
+    formatted: list[str] = []
+    for index, finding in enumerate(findings, start=1):
+        category = str(finding.get("category", "unknown"))
+        severity = str(finding.get("severity", "unknown")).lower()
+        file = str(finding.get("file", "unknown"))
+        line = finding.get("line")
+        evidence = " ".join(
+            str(finding.get("evidence", "")).split()
+        )
+        recommendation = " ".join(
+            str(finding.get("recommendation", "")).split()
+        )
+        verification_status = str(
+            finding.get("verification_status", "not_fixed")
+        )
+
+        location = f"{file}:{line}" if line is not None else file
+        formatted.append(
+            f"{index}. {category} | {severity} | {location} | evidence: "
+            f"{evidence} | recommendation: {recommendation} | "
+            f"verification_status: {verification_status}"
+        )
+
+    return "\n".join(formatted)
+
+
 @tool
 def analyze_repository(repository_path: str) -> str:
     """Report repository overview, Python syntax, and Git status findings."""
@@ -419,6 +512,14 @@ def analyze_repository(repository_path: str) -> str:
         syntax_section = f"Check could not be completed: {syntax_analysis}"
         syntax_summary = f"Python syntax analysis: {syntax_analysis}"
 
+    findings, parse_error = _parse_structured_findings(syntax_analysis)
+    if parse_error is not None:
+        quality_summary = f"Could not parse structured findings: {parse_error}"
+        detailed_findings = "None recorded."
+    else:
+        quality_summary = _summarize_quality_findings(findings)
+        detailed_findings = _format_detailed_findings(findings)
+
     if git_result.startswith("Current branch:"):
         git_section = f"Check completed:\n{git_result}"
         git_summary = "Git status retrieved"
@@ -437,6 +538,8 @@ def analyze_repository(repository_path: str) -> str:
         [
             f"Repository Overview\n{overview}",
             f"Python Syntax Analysis\n{syntax_section}",
+            f"Code Quality Findings\n{quality_summary}",
+            f"Detailed Findings\n{detailed_findings}",
             f"Git Status\n{git_section}",
             "Summary\n" + "\n".join(summary),
         ]
