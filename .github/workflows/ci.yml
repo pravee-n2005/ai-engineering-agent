@@ -21,10 +21,10 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install project dependencies and pytest
+      - name: Install project dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install langchain-core langgraph langchain-openai python-dotenv typing-extensions pytest
+          python -m pip install -r requirements.txt
 
       - name: Run test suite
         env:
@@ -33,3 +33,6 @@ jobs:
 
       - name: Run deterministic analyzer evaluation
         run: python -m app.evaluation
+
+      - name: Build Docker image
+        run: docker build --tag ai-engineering-agent:ci .

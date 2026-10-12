@@ -35,6 +35,41 @@ Install dependencies according to the project's dependency configuration and con
 
     python main.py
 
+## Docker
+
+Build the API image from the project root with Docker or Podman:
+
+    docker build -t ai-engineering-agent .
+    podman build -t ai-engineering-agent .
+
+Set `REPOSITORY_PATH` to the absolute path of the Git repository you want to analyze:
+
+    REPOSITORY_PATH="$(realpath /absolute/path/to/repository)"
+
+Run with Docker, keeping the repository read-only and matching the host UID/GID for Git:
+
+    docker run --rm -p 127.0.0.1:8000:8000 \
+      --user "$(id -u):$(id -g)" \
+      --mount "type=bind,source=$REPOSITORY_PATH,target=/workspace,readonly" \
+      ai-engineering-agent
+
+On Fedora, run rootless Podman with the same UID/GID. The `z` mount option applies a shared SELinux label so the container can read the host repository:
+
+    podman run --rm -p 127.0.0.1:8000:8000 \
+      --userns=keep-id \
+      --user "$(id -u):$(id -g)" \
+      -v "$REPOSITORY_PATH:/workspace:ro,z" \
+      ai-engineering-agent
+
+In another terminal, check the service and submit an analysis request:
+
+    curl http://localhost:8000/health
+    curl -X POST http://localhost:8000/analyze \
+      -H 'Content-Type: application/json' \
+      -d '{"repository_path":"/workspace"}'
+
+Mount only repositories you intend to analyze; do not mount secret files.
+
 ## Tests
 
     pytest -q
@@ -51,6 +86,5 @@ Install dependencies according to the project's dependency configuration and con
 
 - Systematic agent evaluation
 - FastAPI service
-- Docker containerization
 - CI/CD integration
 - Expanded regression and safety tests
