@@ -101,3 +101,22 @@ def evaluate_analyzer() -> EvaluationResult:
         ),
         "error": error,
     }
+
+
+def main() -> int:
+    """Print the benchmark report and return its process exit code."""
+    result = evaluate_analyzer()
+    print("Analyzer evaluation")
+    print(f"TP: {result['true_positives']}")
+    print(f"FP: {result['false_positives']}")
+    print(f"FN: {result['false_negatives']}")
+    print(f"Precision: {result['precision']:.2f}")
+    print(f"Recall: {result['recall']:.2f}")
+    print(f"Overall: {'PASS' if result['passed'] else 'FAIL'}")
+    if result["error"] is not None:
+        print(f"Error: {result['error']}")
+    return 0 if result["passed"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
