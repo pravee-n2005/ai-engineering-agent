@@ -35,40 +35,55 @@ Install dependencies according to the project's dependency configuration and con
 
     python main.py
 
-## Docker
+## Docker and Render
 
-Build the API image from the project root with Docker or Podman:
+The container includes only the curated `demo-repository` at
+`/workspace/demo-repository`. The public API is pinned to that directory and
+uses deterministic syntax and code-quality analysis; it does not make LLM
+calls or require an API key.
+
+Build the image from the project root with Docker or Podman:
 
     docker build -t ai-engineering-agent .
     podman build -t ai-engineering-agent .
 
-Set `REPOSITORY_PATH` to the absolute path of the Git repository you want to analyze:
+Run the bundled demo locally with Docker or Podman:
 
-    REPOSITORY_PATH="$(realpath /absolute/path/to/repository)"
-
-Run with Docker, keeping the repository read-only and matching the host UID/GID for Git:
-
-    docker run --rm -p 127.0.0.1:8000:8000 \
-      --user "$(id -u):$(id -g)" \
-      --mount "type=bind,source=$REPOSITORY_PATH,target=/workspace,readonly" \
-      ai-engineering-agent
-
-On Fedora, run rootless Podman with the same UID/GID. The `z` mount option applies a shared SELinux label so the container can read the host repository:
-
-    podman run --rm -p 127.0.0.1:8000:8000 \
-      --userns=keep-id \
-      --user "$(id -u):$(id -g)" \
-      -v "$REPOSITORY_PATH:/workspace:ro,z" \
-      ai-engineering-agent
+    docker run --rm -p 127.0.0.1:8000:8000 ai-engineering-agent
+    podman run --rm -p 127.0.0.1:8000:8000 ai-engineering-agent
 
 In another terminal, check the service and submit an analysis request:
 
     curl http://localhost:8000/health
     curl -X POST http://localhost:8000/analyze \
       -H 'Content-Type: application/json' \
-      -d '{"repository_path":"/workspace"}'
+        -d '{"repository_path":"/workspace/demo-repository"}'
 
-Mount only repositories you intend to analyze; do not mount secret files.
+The production app always pins analysis to `/workspace/demo-repository`; it
+does not read `DEMO_REPOSITORY_PATH` or another environment variable to change
+that root. `create_app()` accepts explicit roots for isolated tests.
+
+### Deploy on Render
+
+Create a **Web Service** connected to this repository and use these settings:
+
+- Runtime: **Docker**
+- Branch: `master`
+- Root Directory: leave blank; this repository has the `Dockerfile` at its root
+- Dockerfile Path: `Dockerfile`
+- Docker Build Context Directory: `.`
+- Instance Type: **Free**
+- Health Check Path: `/health`
+- Environment variables: none required; Render supplies `PORT`
+
+The container listens on `0.0.0.0` and uses Render's `PORT` value, defaulting
+to `8000` for local runs. The production app always pins requests to the
+bundled `/workspace/demo-repository`; environment variables cannot change the
+analysis root. The public endpoints are `GET /health` and `POST /analyze`; submit
+`{"repository_path":"/workspace/demo-repository"}` to analyze the sample.
+Requests outside that repository are rejected. Render's free instance may
+sleep when idle and can take a little while to respond to the first request
+after waking.
 
 ## Tests
 

@@ -1,3 +1,6 @@
+import importlib
+from pathlib import Path
+
 from fastapi.testclient import TestClient
 import pytest
 
@@ -7,8 +10,8 @@ from app import api
 client = TestClient(api.app)
 
 
-def create_client(allowed_root):
-    return TestClient(api.create_app(allowed_root))
+def create_client(allowed_root, demo_repository=None):
+    return TestClient(api.create_app(allowed_root, demo_repository))
 
 
 def test_health_returns_ok_status():
@@ -36,6 +39,61 @@ def test_analyze_returns_repository_report(tmp_path):
     assert "Repository Overview" in response.json()["report"]
     assert "Python Syntax Analysis" in response.json()["report"]
     assert "example.py" in response.json()["report"]
+
+
+def test_analyze_bundled_demo_reports_syntax_and_quality_findings():
+    project_root = Path(__file__).resolve().parents[1]
+    demo_repository = project_root / "demo-repository"
+
+    response = create_client(project_root, demo_repository).post(
+        "/analyze",
+        json={"repository_path": str(demo_repository)},
+    )
+
+    assert response.status_code == 200
+    report = response.json()["report"]
+    assert "syntax_error.py" in report
+    assert "Python syntax errors detected" in report
+    assert "quality_findings.py" in report
+    assert "unused_import" in report
+
+
+def test_production_demo_root_ignores_environment_override(monkeypatch):
+    monkeypatch.setenv("DEMO_REPOSITORY_PATH", "/workspace")
+    production_api = importlib.reload(api)
+
+    class UnexpectedAnalyzer:
+        def invoke(self, arguments):
+            return "Unexpected repository analysis"
+
+    monkeypatch.setattr(production_api, "analyze_repository", UnexpectedAnalyzer())
+    response = TestClient(production_api.app).post(
+        "/analyze",
+        json={"repository_path": "/workspace/demo-sibling"},
+    )
+
+    assert response.status_code == 403
+    assert response.json() == {
+        "detail": "Repository path is outside the bundled demo repository."
+    }
+
+
+def test_analyze_rejects_path_inside_workspace_but_outside_demo(tmp_path):
+    workspace = tmp_path / "workspace"
+    demo_repository = workspace / "demo-repository"
+    other_repository = workspace / "other-repository"
+    demo_repository.mkdir(parents=True)
+    other_repository.mkdir()
+
+    response = create_client(workspace, demo_repository).post(
+        "/analyze",
+        json={"repository_path": str(other_repository)},
+    )
+
+    assert response.status_code == 403
+    assert response.json() == {
+        "detail": "Repository path is outside the bundled demo repository."
+    }
 
 
 def test_analyze_rejects_nonexistent_repository_without_echoing_path(

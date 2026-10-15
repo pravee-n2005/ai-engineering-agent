@@ -18,9 +18,10 @@ RUN apt-get update \
     && groupadd --system app \
     && useradd --system --gid app --home-dir /nonexistent app
 
-COPY --chown=app:app app ./app
+COPY --chown=app:app app/__init__.py app/api.py app/config.py app/tools.py ./app/
+COPY --chown=app:app demo-repository /workspace/demo-repository
 
 USER app
 EXPOSE 8000
 
-CMD ["python", "-m", "uvicorn", "app.api:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["sh", "-c", "exec python -m uvicorn app.api:app --host 0.0.0.0 --port \"${PORT:-8000}\""]

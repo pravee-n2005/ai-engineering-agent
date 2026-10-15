@@ -11,8 +11,22 @@ class AnalysisRequest(BaseModel):
     repository_path: str = Field(min_length=1, strict=True)
 
 
-def create_app(allowed_root: str | Path = "/workspace") -> FastAPI:
+def create_app(
+    allowed_root: str | Path = "/workspace",
+    demo_repository: str | Path | None = None,
+) -> FastAPI:
     root = Path(allowed_root).resolve()
+    demo_root = (
+        Path(demo_repository).resolve()
+        if demo_repository is not None
+        else None
+    )
+    if demo_root is not None:
+        try:
+            demo_root.relative_to(root)
+        except ValueError:
+            raise ValueError("Demo repository must be inside the allowed root.") from None
+
     application = FastAPI()
 
 
@@ -44,6 +58,15 @@ def create_app(allowed_root: str | Path = "/workspace") -> FastAPI:
                 status_code=403,
                 detail="Repository path is outside the allowed root.",
             ) from None
+
+        if demo_root is not None:
+            try:
+                resolved_path.relative_to(demo_root)
+            except ValueError:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Repository path is outside the bundled demo repository.",
+                ) from None
 
         try:
             config = ProjectConfig(str(resolved_path))
@@ -79,4 +102,7 @@ def create_app(allowed_root: str | Path = "/workspace") -> FastAPI:
     return application
 
 
-app = create_app()
+app = create_app(
+    allowed_root="/workspace",
+    demo_repository="/workspace/demo-repository",
+)
