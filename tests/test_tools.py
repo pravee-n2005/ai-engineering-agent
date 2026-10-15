@@ -475,7 +475,7 @@ def test_analyze_repository_reports_clean_python_and_git_status(
     assert "does not establish that the repository is bug-free" in result
 
 
-def test_analyze_repository_preserves_syntax_findings_on_non_git_directory(
+def test_analyze_repository_reports_non_git_directory_and_keeps_findings(
     tmp_path,
     monkeypatch,
 ):
@@ -493,15 +493,22 @@ def test_analyze_repository_preserves_syntax_findings_on_non_git_directory(
 
     monkeypatch.setattr("app.tools.subprocess.run", mock_git_run)
 
+    git_result = git_status.invoke(
+        {"repository_path": str(tmp_path)}
+    )
     result = analyze_repository.invoke(
         {"repository_path": str(tmp_path)}
     )
 
+    assert git_result == "Not a Git repository; Git status is unavailable."
     assert "Python syntax errors detected" in result
     assert "broken.py:2:" in result
     assert "Git Status" in result
-    assert "Check could not be completed" in result
-    assert "not a git repository" in result
+    assert "Not a Git repository; Git status is unavailable." in result
+    assert "Target directory is not a Git repository" in result
+    assert "Check could not be completed" not in result
+    assert "Error running Git" not in result
+    assert "not a git repository" in result.lower()
     assert "Repository Overview" in result
 
 

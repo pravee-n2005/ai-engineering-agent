@@ -535,6 +535,9 @@ def analyze_repository(repository_path: str) -> str:
     if git_result.startswith("Current branch:"):
         git_section = f"Check completed:\n{git_result}"
         git_summary = "Git status retrieved"
+    elif git_result.startswith("Not a Git repository;"):
+        git_section = git_result
+        git_summary = "Target directory is not a Git repository"
     else:
         git_section = f"Check could not be completed: {git_result}"
         git_summary = f"Git status: {git_result}"
@@ -1160,7 +1163,10 @@ def git_status(repository_path: str) -> str:
         return "Error: Git is not installed or not available."
 
     except subprocess.CalledProcessError as error:
-        return f"Error running Git: {error.stderr.strip()}"
+        stderr = error.stderr or ""
+        if "not a git repository" in stderr.lower():
+            return "Not a Git repository; Git status is unavailable."
+        return f"Error running Git: {stderr.strip()}"
 
     current_branch = branch.stdout.strip() or "(detached HEAD)"
     working_tree = status.stdout.strip()
