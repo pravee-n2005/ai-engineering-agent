@@ -11,6 +11,9 @@ An AI-powered agent for repository analysis, evidence-backed findings, safe patc
 - Unified diff generation without applying changes
 - Approval-gated patch application
 - Post-patch test execution and finding verification
+- FastAPI service with `/health` and `/analyze` endpoints
+- Docker image and GitHub Actions CI
+- Deterministic evaluation benchmark for the analyzer
 
 ## Technology Stack
 
@@ -21,6 +24,9 @@ An AI-powered agent for repository analysis, evidence-backed findings, safe patc
 - pytest
 - Python AST
 - Git
+- FastAPI
+- Docker
+- GitHub Actions
 
 ## Setup
 
@@ -100,6 +106,4 @@ after waking.
 ## Roadmap
 
 - Systematic agent evaluation
-- FastAPI service
-- CI/CD integration
 - Expanded regression and safety tests
